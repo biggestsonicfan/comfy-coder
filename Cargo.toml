@@ -1,0 +1,32 @@
+[package]
+name = "comfy-coder"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "comfy-bot's Coder module: the coding chatbot, a small server beside an Ollama, run on a rented machine"
+repository = "https://github.com/biggestsonicfan/comfy-coder"
+readme = "README.md"
+publish = false
+
+[lib]
+name = "comfy_coder"
+path = "src/lib.rs"
+
+[[bin]]
+name = "comfy-coder"
+path = "src/main.rs"
+
+# No TLS: he asks the Ollama on his own machine, and is asked through a tunnel.
+# So the binary builds static (musl) without a C library.
+[dependencies]
+axum = { version = "0.8", features = ["json", "tokio", "http1"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+strip = true

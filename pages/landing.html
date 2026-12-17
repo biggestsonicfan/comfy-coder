@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#15161a">
+<title>Coder</title>
+<style>
+:root { --bg: #15161a; --card: #1d1f25; --line: #2c2f38; --text: #e6e6ea; --muted: #9a9cab; --live: #3ecf8e; --bad: #f05d5e; --accent: #7aa2ff; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 28px 18px 40px; display: flex; flex-direction: column; min-height: 100vh; }
+header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+h1 { margin: 0; font-size: 26px; }
+nav a { color: var(--accent); text-decoration: none; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); margin-right: 6px; vertical-align: 1px; }
+.dot.live { background: var(--live); } .dot.bad { background: var(--bad); }
+.muted { color: var(--muted); }
+#log { flex: 1; display: flex; flex-direction: column; gap: 10px; margin: 18px 0; }
+.msg { padding: 10px 13px; border-radius: 10px; max-width: 92%; white-space: pre-wrap; word-wrap: break-word; }
+.me { align-self: flex-end; background: #27324a; }
+.her { align-self: flex-start; background: var(--card); border: 1px solid var(--line); }
+.her.err { border-color: var(--bad); color: #ffb3b3; }
+.call { font: 13px ui-monospace, Consolas, monospace; background: #111216; border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; margin-top: 6px; display: block; }
+.verify { font-size: 13px; color: var(--warn, #e0b04a); margin: 0 0 6px; }
+.took { font-size: 12px; color: var(--muted); margin-top: 4px; }
+form { display: flex; flex-direction: column; gap: 8px; position: sticky; bottom: 0; background: var(--bg); padding: 10px 0 4px; }
+textarea { width: 100%; min-height: 70px; resize: vertical; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font: inherit; }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+button { background: var(--accent); color: #0d0e12; border: 0; border-radius: 7px; padding: 8px 16px; font: inherit; font-weight: 600; cursor: pointer; }
+button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--line); font-weight: 400; }
+button:disabled { opacity: .5; cursor: default; }
+label { color: var(--muted); font-size: 14px; }
+.spacer { flex: 1; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1 id="title">Coder</h1>
+    <span class="muted"><span class="dot" id="dot"></span><span id="state">…</span></span>
+    <span class="spacer"></span>
+    <nav><a href="status" id="nav-status">Status</a></nav>
+  </header>
+  <p class="muted" id="intro">Coder, on a rented server's graphics card (<span id="model">…</span>). Ask him something about code.
+    The first reply after a start takes longest: the model is loading.
+    With <b>his hands</b> on, he reaches for git, a shell or a patch the way he does in a chat: here you see what he
+    would do, and nothing runs. He is told the time before each ask, can read the clock himself (<code>now</code>),
+    and every reply ends with a ⏱ line: when it was asked, when it was answered, and what the model counted in between.</p>
+  <div id="log" aria-live="polite"></div>
+  <p class="verify" id="verify" role="note">Coder can make mistakes. Check what he tells you before you rely on it.</p>
+  <form id="ask">
+    <textarea id="text" placeholder="How do I undo my last commit but keep the changes?" aria-label="Your ask"></textarea>
+    <div class="row">
+      <button type="submit" id="send">Ask</button>
+      <label><input type="checkbox" id="hands"> his hands (shown, not run)</label>
+      <span class="spacer"></span>
+      <span class="muted" id="wait"></span>
+      <button type="button" class="ghost" id="clear">New talk</button>
+    </div>
+  </form>
+</main>
+<script>
+/* Coder's card (persona/coder.json), put here by the agent (persona.rs). */
+const PERSONA = null/*PERSONA*/ || { name: "Coder", system: "You are Coder, a coding agent. Answer the user's question about code briefly and concretely, with commands or code where they help.", after: "", greetings: [], lore: [] };
+const HANDS = "You have hands:\n[RUN: command] runs a shell command now, in your tmux.\n[GIT: arguments] runs git; a person approves.\n[PATCH: path, change] edits a file.\nUse a hand when the ask needs one; otherwise answer.";
+const KEPT = 12;
+/* The ask restated, with the order to answer it, as the last line the model reads
+   (the agent puts it after its clock line): the 1.5B otherwise answers a code
+   question with another greeting, once it has greeted in the talk. A long ask is
+   clipped here; the whole of it is in the user message above. */
+const ASK_CHARS = 300;
+function last(ask) {
+  const short = ask.length > ASK_CHARS ? ask.slice(0, ASK_CHARS - 1) + "…" : ask;
+  return `The visitor's last message: ${JSON.stringify(short)}. Answer it now, as ${PERSONA.name}: what it asks for, with the code or the commands when it wants them, briefly.`;
+}
+function tool(name, ...fields) {
+  return { type: "function", function: { name, description: name, parameters: { type: "object", required: fields,
+    properties: Object.fromEntries(fields.map(f => [f, { type: "string", description: f }])) } } };
+}
+/* `now` is the agent's own: it reads the clock when he calls it. The hands are shown, not run. */
+const NOW = tool("now");
+NOW.function.description = "Reads the clock now: the unix time and the UTC date and time at this moment.";
+const TOOLS = [tool("run", "command"), tool("git", "arguments"), tool("patch", "path", "change")];
+function toolsFor(hands) { return hands ? [NOW, ...TOOLS] : [NOW]; }
+const $ = id => document.getElementById(id);
+let talk = JSON.parse(sessionStorage.getItem("coder-talk") || "[]");
+
+function argsLine(a) {
+  if (a && typeof a === "object") return Object.values(a).map(String).join(" ");
+  return a ? String(a) : "";
+}
+function callLine(c) {
+  const f = c.function || c;
+  return `${f.name || "?"} ${argsLine(f.arguments)}`.trim();
+}
+function bubble(m) {
+  const d = document.createElement("div");
+  d.className = "msg " + (m.role === "user" ? "me" : "her") + (m.error ? " err" : "");
+  d.textContent = m.shown ?? m.content ?? "";
+  for (const r of m.ran || []) {
+    const s = document.createElement("span");
+    s.className = "call";
+    s.textContent = `read the clock: ${r.result}`;
+    d.appendChild(s);
+  }
+  for (const c of m.calls || []) {
+    const s = document.createElement("span");
+    s.className = "call";
+    s.textContent = "would " + callLine(c);
+    d.appendChild(s);
+  }
+  if (m.took) {
+    const t = document.createElement("div");
+    t.className = "took";
+    t.textContent = m.took;
+    d.appendChild(t);
+  }
+  $("log").appendChild(d);
+}
+function draw() {
+  $("log").replaceChildren();
+  talk.forEach(bubble);
+  window.scrollTo(0, document.body.scrollHeight);
+}
+function save() { sessionStorage.setItem("coder-talk", JSON.stringify(talk)); }
+
+/* A new talk opens with one of the card's greetings. */
+function greet() {
+  const g = PERSONA.greetings;
+  if (!talk.length && g.length) talk.push({ role: "assistant", content: g[Math.floor(Math.random() * g.length)], greeting: true });
+}
+
+/* The card's lore whose words come up in the last few messages. */
+function lore(recent) {
+  const said = recent.map(m => m.content || "").join("\n").toLowerCase();
+  return PERSONA.lore.filter(e => e.always || e.keys.some(k => said.includes(k))).map(e => e.content);
+}
+
+/* What the model sees: his card (and his hands, when on), then the last of the
+   talk without errors, each reply as text (its ⏱ line included, so he sees when
+   each was; a call he made goes back as the words "I would ...", since nothing
+   ran), then the card's reminder. The agent adds the time of day after. */
+function messages(hands) {
+  const kept = talk.filter(m => !m.error).slice(-KEPT);
+  const system = [PERSONA.system, ...lore(kept.slice(-3)), hands ? HANDS : ""].filter(Boolean).join("\n\n");
+  const out = [{ role: "system", content: system }];
+  for (const m of kept) {
+    if (m.role === "user") out.push({ role: "user", content: m.content });
+    else {
+      const would = (m.calls || []).map(c => `(I would ${callLine(c)}; it did not run.)`).join("\n");
+      out.push({ role: "assistant", content: [m.content, would].filter(Boolean).join("\n") });
+    }
+  }
+  if (PERSONA.after) out.push({ role: "system", content: PERSONA.after });
+  return out;
+}
+
+async function ask(e) {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (!text) return;
+  const hands = $("hands").checked;
+  talk.push({ role: "user", content: text });
+  $("text").value = "";
+  draw(); save();
+  $("send").disabled = true;
+  const started = Date.now();
+  const tick = setInterval(() => { $("wait").textContent = `thinking… ${Math.round((Date.now() - started) / 1000)} s`; }, 500);
+  let reply;
+  try {
+    const r = await fetch("v1/step", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Coder-From": "page" },
+      body: JSON.stringify({ model: "coder", messages: messages(hands), tools: toolsFor(hands), num_ctx: 4096, think: false, last: last(text) }),
+    });
+    const secs = Math.round((Date.now() - started) / 1000);
+    if (r.status === 524) {
+      reply = { role: "assistant", error: true, content: `No reply within Cloudflare's 100 s (${secs} s). The model is probably cold after a restart: ask again in a minute.` };
+    } else if (r.status === 401 || r.status === 403) {
+      reply = { role: "assistant", error: true, content: "Not let in: sign in to comfy-bot again (as its admin) and reload." };
+    } else if (!r.ok) {
+      const body = await r.json().catch(() => ({}));
+      reply = { role: "assistant", error: true, content: `He could not answer (${r.status}): ${body.error || r.statusText}` };
+    } else {
+      const got = await r.json();
+      const calls = got.calls || [];
+      reply = { role: "assistant", content: got.text || "", calls, ran: got.ran || [] };
+      if (!reply.content && !calls.length) reply.content = "(nothing)";
+    }
+  } catch (err) {
+    reply = { role: "assistant", error: true, content: `No answer: ${err.message || err}` };
+  } finally {
+    clearInterval(tick);
+    $("wait").textContent = "";
+    $("send").disabled = false;
+  }
+  talk.push(reply);
+  draw(); save();
+  $("text").focus();
+}
+
+async function look() {
+  try {
+    const s = await (await fetch("api/status")).json();
+    $("dot").className = "dot " + (s.ok ? "live" : "bad");
+    $("state").textContent = s.ok ? "ready" : s.phase === "loading" ? "loading the model" : "the model server is down";
+    $("model").textContent = s.model || "his model";
+  } catch {
+    $("dot").className = "dot bad";
+    $("state").textContent = "no answer";
+  }
+}
+
+$("ask").addEventListener("submit", ask);
+$("text").addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) ask(e); });
+$("clear").addEventListener("click", () => { talk = []; greet(); save(); draw(); });
+document.title = PERSONA.name;
+$("title").textContent = PERSONA.name;
+greet(); save();
+draw();
+look();
+setInterval(look, 30000);
+</script>
+</body>
+</html>

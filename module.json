@@ -1,0 +1,19 @@
+{
+  "id": "coder",
+  "name": "Coder",
+  "about": "The coding chatbot. He runs on a rented server, beside its Ollama, and people talk to him on the site. Without a rental he is off.",
+  "container": null,
+  "service": "coder",
+  "image": "ghcr.io/biggestsonicfan/comfy-coder",
+  "runs_on": "rental",
+  "port": 8091,
+  "health": "/health",
+  "api": "docs/api.md",
+  "integration": "docs/integration.md",
+  "volumes": [],
+  "mounts": [
+    {"target": "/data/coder-library", "read_only": true, "optional": true, "about": "help sets he looks in, one .tsv each (docs/library.md)"}
+  ],
+  "routes": [],
+  "host_only": ["GET /", "GET /status", "GET /api/status", "GET /health", "POST /v1/step"]
+}

@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#15161a">
+<title>Coder · status</title>
+<style>
+:root { --bg: #15161a; --card: #1d1f25; --line: #2c2f38; --text: #e6e6ea; --muted: #9a9cab; --live: #3ecf8e; --bad: #f05d5e; --wait: #e0b341; --accent: #7aa2ff; }
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); transition: background 1.2s; }
+/* the page fades between red and green, as comfy-bot's /coder page did */
+body.live { background: linear-gradient(180deg, #13251d 0, var(--bg) 340px); }
+body.bad { background: linear-gradient(180deg, #2a1517 0, var(--bg) 340px); }
+body.wait { background: linear-gradient(180deg, #2a2412 0, var(--bg) 340px); }
+main { max-width: 860px; margin: 0 auto; padding: 28px 18px 40px; }
+header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+h1 { margin: 0; font-size: 26px; }
+nav a { color: var(--accent); text-decoration: none; }
+.lede { margin: 6px 0 18px; }
+.muted { color: var(--muted); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+.card h2 { margin: 0 0 10px; font-size: 17px; display: flex; gap: 10px; align-items: center; }
+.card h2 .aside { margin-left: auto; font-weight: 400; font-size: 13px; color: var(--muted); }
+.head { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.pill { font-size: 12px; padding: 2px 9px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
+.pill.live { color: var(--live); border-color: var(--live); } .pill.bad { color: var(--bad); border-color: var(--bad); } .pill.wait { color: var(--wait); border-color: var(--wait); }
+.pill.pulse { animation: pulse 2s infinite; }
+@keyframes pulse { 50% { opacity: .55; } }
+.feed { margin-left: auto; font-size: 13px; color: var(--muted); } .feed.on { color: var(--live); }
+ol.steps { list-style: none; display: flex; gap: 6px; padding: 0; margin: 12px 0; }
+ol.steps li { flex: 1; text-align: center; font-size: 13px; padding: 5px; border-radius: 6px; background: #15171c; color: var(--muted); border: 1px solid var(--line); }
+ol.steps li.done { color: var(--live); border-color: #2d5f49; } ol.steps li.now { color: var(--wait); border-color: #6b5a22; }
+.mono { font: 13px ui-monospace, Consolas, monospace; white-space: pre-wrap; word-wrap: break-word; }
+.note { padding: 8px 11px; border-radius: 7px; margin: 10px 0; background: #191b20; border-left: 3px solid var(--line); }
+.note.good { border-color: var(--live); } .note.bad { border-color: var(--bad); }
+.console { background: #101115; border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; max-height: 170px; overflow: auto; margin: 10px 0; }
+.console .good { color: var(--live); } .console .bad { color: var(--bad); }
+button { background: var(--accent); color: #0d0e12; border: 0; border-radius: 7px; padding: 7px 15px; font: inherit; font-weight: 600; cursor: pointer; }
+button:disabled { opacity: .5; }
+details.trace { border-top: 1px solid var(--line); padding: 8px 0; }
+details.trace summary { cursor: pointer; display: flex; gap: 10px; flex-wrap: wrap; }
+.when { color: var(--muted); font-size: 13px; }
+.call { display: block; font: 13px ui-monospace, Consolas, monospace; color: var(--accent); margin-top: 4px; }
+.reply { margin-top: 6px; background: #15171c; border-radius: 6px; padding: 7px 9px; }
+</style>
+</head>
+<body class="wait">
+<main>
+  <header>
+    <h1>Coder</h1>
+    <span class="spacer"></span>
+    <nav><a href="./" id="nav-home">Talk to him</a></nav>
+  </header>
+  <p class="lede muted" id="lede">Opening…</p>
+
+  <section class="card" id="card">
+    <h2>coder <span class="aside" id="aside"></span></h2>
+    <div class="head">
+      <b id="name">coder</b>
+      <span class="muted" id="endpoint"></span>
+      <span class="pill" id="phase">?</span>
+      <span class="muted" id="health"></span>
+      <span class="feed" id="feed">○ connecting…</span>
+    </div>
+    <ol class="steps" aria-label="coder: how far it is">
+      <li id="step-named">named</li><li id="step-health">health</li><li id="step-step">step</li>
+    </ol>
+    <div class="mono" id="status-line"></div>
+    <div class="note" id="note"></div>
+    <div class="console mono" id="console" aria-label="coder: health"><span class="muted">No check yet.</span></div>
+    <button type="button" id="check" title="Ask the model server again">Check now</button>
+  </section>
+
+  <section class="card" id="lately">
+    <h2>What he did lately <span class="aside" id="kept"></span></h2>
+    <div id="traces"><p class="muted">…</p></div>
+    <p class="muted">Kept in the agent's memory, the last 20 steps, from this site's page and from comfy-bot's host; a restart
+      empties it. His lessons and the Coder watch idea stay with comfy-bot, which runs his hands.</p>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let lines = [];
+let last = null;
+
+function ago(t, now) {
+  const s = Math.max(0, Math.round(now - t));
+  if (s < 60) return `${s} s ago`;
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} d ago`;
+}
+function span(secs) {
+  const h = Math.floor(secs / 3600), m = Math.floor(secs % 3600 / 60);
+  return h ? `${h} h ${m} min` : `${m} min`;
+}
+function argsLine(a) {
+  if (a && typeof a === "object") return Object.values(a).map(String).join(" ");
+  return a ? String(a) : "";
+}
+function tone(s) {
+  if (!s || s.error_read) return "bad";
+  return s.ok ? "live" : s.phase === "loading" ? "wait" : "bad";
+}
+function stepState(s, step) {
+  const named = !!(s && s.endpoint);
+  if (step === "named") return named ? "done" : "now";
+  if (step === "health") return !named ? "" : s.ok ? "done" : "now";
+  return s.ok && s.steps > s.failed ? "done" : s.ok ? "now" : "";
+}
+function lede(s) {
+  if (s.error_read) return `Could not read the agent: ${s.error_read}`;
+  if (s.ok) return `Coder answers, with ${s.model || "his model"} at ${s.endpoint}.`;
+  if (s.phase === "loading") return "The model server is loading the model.";
+  return `The model server at ${s.endpoint || "?"} did not answer. Steps fail until it does.`;
+}
+function remember(s) {
+  const row = s.error_read
+    ? { text: `no answer · ${s.error_read}`, kind: "bad" }
+    : s.ok ? { text: `health ok · ${s.model || "?"} · ${s.ms} ms`, kind: "good" }
+           : { text: `${s.health}${s.error ? " · " + s.error : ""}`, kind: "bad" };
+  row.time = new Date().toLocaleTimeString();
+  lines = [...lines, row].slice(-20);
+  const c = $("console");
+  c.replaceChildren(...lines.map(l => {
+    const d = document.createElement("div");
+    d.className = l.kind;
+    d.textContent = `${l.time}  ${l.text}`;
+    return d;
+  }));
+  c.scrollTop = c.scrollHeight;
+}
+function trace(t, now, open) {
+  const d = document.createElement("details");
+  d.className = "trace";
+  d.open = open;
+  const sum = document.createElement("summary");
+  const calls = t.calls || [];
+  const hands = calls.length === 0 ? "no hands" : calls.length === 1 ? "1 hand" : `${calls.length} hands`;
+  const when = document.createElement("span");
+  when.className = "when";
+  when.textContent = `${ago(t.time, now)} · ${t.from === "page" ? "this page" : "comfy-bot"} · ${(t.ms / 1000).toFixed(1)} s · ${t.error ? "failed" : hands}`;
+  const ask = document.createElement("span");
+  ask.textContent = `“${t.ask || "(no ask)"}”`;
+  sum.append(when, ask);
+  d.appendChild(sum);
+  for (const c of calls) {
+    const f = c.function || c;
+    const s = document.createElement("span");
+    s.className = "call";
+    s.textContent = `${f.name || "?"} ${argsLine(f.arguments)}`;
+    d.appendChild(s);
+  }
+  const r = document.createElement("div");
+  r.className = "mono reply";
+  r.textContent = t.error ? `error: ${t.error}` : (t.reply || "(nothing)");
+  d.appendChild(r);
+  return d;
+}
+function draw(s) {
+  const t = tone(s);
+  document.body.className = t;
+  $("lede").textContent = lede(s);
+  const ph = $("phase");
+  ph.textContent = s.error_read ? "?" : s.phase;
+  ph.className = `pill ${t}${s.ok ? " pulse" : ""}`;
+  $("feed").textContent = s.error_read ? "○ reconnecting…" : "● live";
+  $("feed").className = "feed" + (s.error_read ? "" : " on");
+  if (s.error_read) { remember(s); return; }
+  $("aside").textContent = `v${s.version} · up ${span(s.uptime)}`;
+  $("endpoint").textContent = s.endpoint || "no CODER_ENDPOINT";
+  $("health").textContent = `${s.health}${s.ms ? ` · ${s.ms} ms` : ""}`;
+  for (const step of ["named", "health", "step"]) $(`step-${step}`).className = stepState(s, step);
+  $("status-line").textContent = `model ${s.model || "-"} · steps ${s.steps} (${s.failed} failed) · up ${span(s.uptime)}\n`
+    + `steps run here; git, the terminal and the approvals stay with comfy-bot`;
+  const note = $("note");
+  if (s.ok) { note.className = "note good"; note.textContent = "The model server answers. Steps are POST /v1/step here; GET /health is the callers' check."; }
+  else { note.className = "note bad"; note.textContent = `${s.error || "The model server did not answer."} Callers fall back to their own model.`; }
+  remember(s);
+  const recent = [...(s.recent || [])].reverse();
+  $("kept").textContent = recent.length === 1 ? "1 step kept" : `${recent.length} steps kept`;
+  const box = $("traces");
+  box.replaceChildren(...(recent.length
+    ? recent.map((r, i) => trace(r, s.time, i === 0))
+    : [Object.assign(document.createElement("p"), { className: "muted", textContent: "No step since the agent started. Ask him something on the front page." })]));
+}
+async function load() {
+  let s;
+  try {
+    const r = await fetch("api/status", { cache: "no-store" });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    s = await r.json();
+  } catch (e) {
+    s = { error_read: e.message || String(e) };
+  }
+  last = s;
+  draw(s);
+}
+$("check").addEventListener("click", async () => {
+  $("check").disabled = true;
+  try { await load(); } finally { $("check").disabled = false; }
+});
+load();
+setInterval(load, 10000);
+</script>
+</body>
+</html>

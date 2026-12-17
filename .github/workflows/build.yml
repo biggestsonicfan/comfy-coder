@@ -1,0 +1,161 @@
+# The Coder module's build: test, binary, image, release.
+#
+# - Every push and pull request: clippy and the tests, the static binary a
+#   rental runs is built and started once, then the image too.
+# - main: the image goes to ghcr.io/biggestsonicfan/comfy-coder as :main,
+#   :latest and :sha-<short>.
+# - A tag vX.Y.Z (matching Cargo.toml's version): the image goes to ghcr as
+#   :X.Y.Z too, and a GitHub release gets the static binary with its sha256
+#   (what comfy-cloud pins), the image as a `docker load` archive with its
+#   sha256, and module.json filled in with this build's version and digests.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/biggestsonicfan/comfy-coder
+  RUST_REF: "1.100"
+  TARGET: x86_64-unknown-linux-musl
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_REF }}
+          components: clippy
+      - uses: Swatinem/rust-cache@v2.9.3
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - name: A tag names Cargo.toml's version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          want="v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
+          [ "$want" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME but Cargo.toml says $want"; exit 1; }
+
+  build:
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # the release, on a tag
+      packages: write   # ghcr
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_REF }}
+          targets: ${{ env.TARGET }}
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: musl
+      - name: The static binary, started once
+        run: |
+          cargo build --release --locked --target "$TARGET"
+          bin="target/$TARGET/release/comfy-coder"
+          file "$bin"
+          if ldd "$bin" 2>&1 | grep -q '=>'; then echo "::error::the binary is not static"; exit 1; fi
+          CODER_LISTEN=127.0.0.1:18091 "$bin" & pid=$!
+          for i in $(seq 20); do curl -fsS localhost:18091/health && break; sleep 0.5; done
+          echo; curl -fsS localhost:18091/health | jq -e '.ok == true and .module == "coder"'
+          kill "$pid"
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          mkdir -p out
+          tar -C "$(dirname "$bin")" --owner=0 --group=0 -czf "out/comfy-coder-${version}-${TARGET}.tar.gz" comfy-coder
+          (cd out && sha256sum ./*.tar.gz | sed 's# \./# #' | tee "comfy-coder-${version}-${TARGET}.tar.gz.sha256")
+
+      - uses: docker/setup-buildx-action@v3.12.0
+      - id: meta
+        uses: docker/metadata-action@v5.10.0
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=ref,event=pr
+            type=raw,value=main,enable={{is_default_branch}}
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,prefix=sha-
+            type=semver,pattern={{version}}
+          labels: |
+            org.opencontainers.image.title=comfy-coder
+            org.opencontainers.image.description=comfy-bot's Coder module: the coding chatbot, beside an Ollama
+
+      # Built once into the runner's docker, so it can be started and checked
+      # before anything is pushed.
+      - name: Build the image
+        uses: docker/build-push-action@v6.19.2
+        with:
+          context: .
+          build-args: RUST_REF=${{ env.RUST_REF }}
+          load: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: The image starts and answers (no Ollama, no library)
+        env:
+          TAG: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
+        run: |
+          docker run -d --name coder -p 127.0.0.1:8091:8091 "$TAG"
+          for i in $(seq 30); do curl -fsS localhost:8091/health && break; sleep 1; done
+          echo; curl -fsS localhost:8091/health | jq -e '.ok == true and .module == "coder"'
+          curl -fsS localhost:8091/api/status | jq -e '.ok == false and .phase == "down"'
+          # A step with no model server behind him is refused in words, 502.
+          code=$(curl -s -o step.json -w '%{http_code}' -H 'content-type: application/json' \
+                 -d '{"model": "x", "messages": [{"role": "user", "content": "hi"}]}' localhost:8091/v1/step)
+          cat step.json; echo
+          [ "$code" = 502 ] && jq -e '.error | length > 0' step.json
+          docker logs coder
+          docker rm -f coder
+
+      - name: Push to ghcr
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          while read -r tag; do if [ -n "$tag" ]; then docker push "$tag"; fi; done <<< "$TAGS"
+          first=$(head -n1 <<< "$TAGS")
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$first")
+          echo "digest=${digest#*@}" >> "$GITHUB_ENV"
+          echo "pushed $digest" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          binary="comfy-coder-${version}-${TARGET}.tar.gz"
+          archive="comfy-coder-image-${version}.tar.gz"
+          cd out
+          docker save "$IMAGE:$version" | gzip -9 > "$archive"
+          sha256sum "$archive" > "$archive.sha256"
+          jq --arg v "$version" --arg ref "$IMAGE:$version" --arg d "$digest" \
+             --arg a "$archive" --arg s "$(cut -d' ' -f1 "$archive.sha256")" \
+             --arg b "$binary" --arg bs "$(cut -d' ' -f1 "$binary.sha256")" \
+             --arg c "$GITHUB_SHA" \
+             '. + {version: $v, image: $ref, digest: $d, commit: $c,
+                   archive: {file: $a, sha256: $s, load: "docker load"},
+                   binary: {file: $b, sha256: $bs}}' \
+             ../module.json > module.json
+          cat module.json
+          # a re-run of the same tag replaces the files of the release it made
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --clobber ./*
+          else
+            gh release create "$GITHUB_REF_NAME" --title "Coder module $version" --generate-notes ./*
+          fi
